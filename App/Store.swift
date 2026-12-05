@@ -36,9 +36,12 @@ final class Store: ObservableObject {
         dir.appendingPathComponent("\(name).json")
     }
 
+    private static let ioQueue = DispatchQueue(label: "reader.io", qos: .utility)
+
     private func save<T: Encodable>(_ value: T, _ name: String) {
         guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: url(name), options: .atomic)
+        let target = url(name)
+        Store.ioQueue.async { try? data.write(to: target, options: .atomic) }
     }
 
     private func load<T: Decodable>(_ name: String) -> T? {
@@ -55,6 +58,23 @@ final class Store: ObservableObject {
         sources[i].checkedAt = Date()
     }
 
+    func setLogin(_ id: UUID, cookies: [Net.Cookie]) {
+        guard let i = sources.firstIndex(where: { $0.id == id }) else { return }
+        let arr: [[String: String]] = cookies.map { ["name": $0.name, "value": $0.value, "domain": $0.domain ?? ""] }
+        if let d = try? JSONSerialization.data(withJSONObject: arr), let text = String(data: d, encoding: .utf8) {
+            var list = sources
+            list[i].loginInfo = text
+            sources = list
+        }
+    }
+
+    func clearLogin(_ id: UUID) {
+        guard let i = sources.firstIndex(where: { $0.id == id }) else { return }
+        var list = sources
+        list[i].loginInfo = nil
+        sources = list
+    }
+
     func validateAll() {
         let list = sources.filter { $0.enabled }
         Validator.checkAll(list, onResult: { id, report in
@@ -65,19 +85,16 @@ final class Store: ObservableObject {
 
     @discardableResult
     func importSources(urlString: String) async -> Int {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), trimmed.hasPrefix("http") else { return -1 }
-        guard let text = try? await Net.fetch(Net.Req(url: trimmed)) else { return -1 }
-        let report = await MainActor.run { self.importReport(json: text) }
-        let n = report.added + report.updated
-        if n > 0 { UserDefaults.standard.set(trimmed, forKey: "lastSourceImportURL") }
-        return n
+        let r = await importReport(urlString: urlString)
+        if r.fetchFailed { return -1 }
+        return r.added + r.updated
     }
 
     struct ImportReport {
         var added = 0
         var updated = 0
         var failed = 0
+        var fetchFailed = false
         var extra: String?
         var message: String {
             if let extra { return extra }
@@ -90,17 +107,68 @@ final class Store: ObservableObject {
         }
     }
 
-    /// 宽容解析：单个对象 / 数组 / {"bookSources":[...]} / 其他键包一层 / 逐行 JSON
-    func importReport(json text: String) -> ImportReport {
+    /// 链接导入：60 秒超时，解析放后台线程，完成后一次性写入
+    func importReport(urlString: String) async -> ImportReport {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         var report = ImportReport()
+        guard trimmed.hasPrefix("http"), URL(string: trimmed) != nil else {
+            report.fetchFailed = true
+            report.extra = "地址无效"
+            return report
+        }
+        guard let text = try? await Net.fetch(Net.Req(url: trimmed, timeout: 60)) else {
+            report.fetchFailed = true
+            report.extra = "抓取失败：链接超时或被站点拒绝"
+            return report
+        }
+        let parsed = await Task.detached(priority: .userInitiated) { Store.parseSources(text) }.value
+        report = merge(parsed.sources, failed: parsed.failed, note: parsed.error)
+        if report.added + report.updated > 0 {
+            UserDefaults.standard.set(trimmed, forKey: "lastSourceImportURL")
+        }
+        return report
+    }
+
+    /// 文本/文件导入
+    func importReport(json text: String) -> ImportReport {
+        let parsed = Store.parseSources(text)
+        return merge(parsed.sources, failed: parsed.failed, note: parsed.error)
+    }
+
+    /// 合并进现有列表（只触发一次持久化）
+    private func merge(_ list: [BookSource], failed: Int, note: String?) -> ImportReport {
+        var report = ImportReport()
+        report.failed = failed
+        var merged = sources
+        var index: [String: Int] = [:]
+        for (i, s) in merged.enumerated() { index[s.url] = i }
+        for var src in list where !src.url.isEmpty {
+            if let i = index[src.url] {
+                src.id = merged[i].id
+                merged[i] = src
+                report.updated += 1
+            } else {
+                src.id = UUID()
+                index[src.url] = merged.count
+                merged.append(src)
+                report.added += 1
+            }
+        }
+        if merged.count != sources.count || report.updated > 0 { sources = merged }
+        if list.isEmpty { report.extra = note ?? "没有识别到书源" }
+        return report
+    }
+
+    /// 纯解析（可在后台线程跑）：单个对象 / 数组 / {"bookSources":[...]} / 包一层的对象 / 逐行 JSON
+    nonisolated static func parseSources(_ text: String) -> (sources: [BookSource], failed: Int, error: String?) {
         var raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.hasPrefix("\u{FEFF}") { raw = String(raw.dropFirst()) }
-        guard !raw.isEmpty else { report.extra = "内容为空"; return report }
+        guard !raw.isEmpty else { return ([], 0, "内容为空") }
 
         var dicts: [[String: Any]] = []
         if let data = raw.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) {
-            dicts = Self.sourceDicts(from: obj)
+            dicts = sourceDicts(from: obj)
         }
         if dicts.isEmpty {
             for line in raw.components(separatedBy: "\n") {
@@ -111,32 +179,25 @@ final class Store: ObservableObject {
             }
         }
         guard !dicts.isEmpty else {
-            report.extra = "不是可识别的书源 JSON（可能是网页链接，请用「链接」方式）"
-            return report
+            return ([], 0, "不是可识别的书源 JSON（可能是网页链接，请切到「链接」方式）")
         }
 
+        var out: [BookSource] = []
+        var failed = 0
+        let decoder = JSONDecoder()
         for d in dicts {
             guard let data = try? JSONSerialization.data(withJSONObject: d),
-                  var src = try? JSONDecoder().decode(BookSource.self, from: data),
+                  let src = try? decoder.decode(BookSource.self, from: data),
                   !src.url.isEmpty else {
-                report.failed += 1
+                failed += 1
                 continue
             }
-            if let i = sources.firstIndex(where: { $0.url == src.url }) {
-                src.id = sources[i].id
-                sources[i] = src
-                report.updated += 1
-            } else {
-                src.id = UUID()
-                sources.append(src)
-                report.added += 1
-            }
+            out.append(src)
         }
-        save(sources, "sources")
-        return report
+        return (out, failed, nil)
     }
 
-    private static func sourceDicts(from obj: Any) -> [[String: Any]] {
+    nonisolated private static func sourceDicts(from obj: Any) -> [[String: Any]] {    private static func sourceDicts(from obj: Any) -> [[String: Any]] {
         if let arr = obj as? [[String: Any]] { return arr }
         if let d = obj as? [String: Any] {
             if d["bookSourceUrl"] != nil || d["bookSourceName"] != nil { return [d] }

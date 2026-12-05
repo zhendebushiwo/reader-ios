@@ -14,6 +14,7 @@ enum Net {
         var headers: [String: String] = [:]
         var referer: String?
         var timeout: TimeInterval = 20
+        var charset: String?
     }
 
     enum Failure: LocalizedError {
@@ -64,16 +65,74 @@ enum Net {
     }
 
     static func fetch(_ r: Req) async throws -> String {
-        if let text = try? await direct(r) { return text }
-        // POST 请求不走 GET 代理
+        do {
+            return try await direct(r)
+        } catch let e as Failure {
+            // 站点明确回了状态码 / 地址错误，不走代理
+            switch e {
+            case .status, .badURL: throw e
+            default: break
+            }
+        } catch {
+            throw Failure.network(error.localizedDescription)
+        }
+        // 只有网络层失败才尝试代理，且每个代理不超过 12 秒
         guard r.method == .GET else { throw Failure.blocked }
-        for p in proxyTemplates {
+        for p in proxyTemplates.prefix(2) {
             guard let enc = r.url.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { continue }
             var pr = r
             pr.url = p.replacingOccurrences(of: "{url}", with: enc)
+            pr.timeout = 12
             if let text = try? await direct(pr) { return text }
         }
         throw Failure.blocked
+    }
+
+    // MARK: - Cookie（登录态）
+
+    struct Cookie {
+        var name: String
+        var value: String
+        var domain: String?
+    }
+
+    /// 解析书源 loginInfo：JSON 数组 / JSON 对象 / "k=v; k2=v2"
+    static func loginCookies(_ raw: String?) -> [Cookie] {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        if let d = raw.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: d) {
+            if let arr = obj as? [[String: Any]] {
+                return arr.compactMap { item in
+                    guard let n = item["name"] as? String, let v = item["value"] as? String else { return nil }
+                    return Cookie(name: n, value: v, domain: item["domain"] as? String)
+                }
+            }
+            if let dict = obj as? [String: Any] {
+                return dict.compactMap { k, v in
+                    guard let s = v as? String else { return nil }
+                    return Cookie(name: k, value: s, domain: nil)
+                }
+            }
+        }
+        return raw.components(separatedBy: ";").compactMap { pair in
+            let p = pair.components(separatedBy: "=")
+            guard p.count >= 2 else { return nil }
+            let k = p[0].trimmingCharacters(in: .whitespaces)
+            let v = p.dropFirst().joined(separator: "=").trimmingCharacters(in: .whitespaces)
+            guard !k.isEmpty else { return nil }
+            return Cookie(name: k, value: v, domain: nil)
+        }
+    }
+
+    static func cookieHeader(_ cookies: [Cookie], for url: String) -> String {
+        guard !cookies.isEmpty else { return "" }
+        let host = URL(string: url)?.host ?? ""
+        let usable = cookies.filter { c in
+            guard let d = c.domain, !d.isEmpty else { return true }
+            let dom = d.hasPrefix(".") ? String(d.dropFirst()) : d
+            return host.hasSuffix(dom)
+        }
+        return usable.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
     private static func direct(_ r: Req) async throws -> String {
@@ -93,7 +152,7 @@ enum Net {
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             if let http = resp as? HTTPURLResponse, http.statusCode >= 400 { throw Failure.status(http.statusCode) }
-            guard let text = decode(data, resp: resp) else { throw Failure.network("返回内容无法解码") }
+            guard let text = decode(data, resp: resp, hint: r.charset) else { throw Failure.network("返回内容无法解码") }
             return text
         } catch let e as Failure { throw e }
         catch { throw Failure.network(error.localizedDescription) }
@@ -111,7 +170,7 @@ enum Net {
         return result
     }
 
-    static func decode(_ data: Data, resp: URLResponse?) -> String? {
+    static func decode(_ data: Data, resp: URLResponse?, hint: String? = nil) -> String? {
         var charset = ""
         if let http = resp as? HTTPURLResponse {
             let ct = http.value(forHTTPHeaderField: "Content-Type") ?? ""
@@ -127,6 +186,7 @@ enum Net {
                 charset = tail.components(separatedBy: CharacterSet(charactersIn: "\"' ;/")).first ?? ""
             }
         }
+        if let hint, !hint.isEmpty { charset = hint }
         let cs = charset.lowercased().trimmingCharacters(in: .whitespaces)
         if !cs.isEmpty, cs != "utf-8", cs != "utf8" {
             let cf = CFStringConvertIANACharSetNameToEncoding(cs as CFString)

@@ -57,7 +57,12 @@ struct BookSource: Codable, Identifiable, Hashable {
     var ruleBookInfo: RuleBookInfo
     var ruleToc: RuleToc
     var ruleContent: RuleContent
+    var ruleExplore: RuleSearch
     var replaceRule: String?
+    var loginUrl: String?
+    var loginUi: String?
+    var loginCheckJs: String?
+    var loginInfo: String?
     var charset: String?
     var status: String?
     var statusDetail: String?
@@ -77,7 +82,12 @@ struct BookSource: Codable, Identifiable, Hashable {
         case ruleBookInfo
         case ruleToc
         case ruleContent
+        case ruleExplore
         case replaceRule
+        case loginUrl
+        case loginUi
+        case loginCheckJs
+        case loginInfo
         case charset = "bookSourceCharset"
         case status
         case statusDetail
@@ -94,7 +104,12 @@ struct BookSource: Codable, Identifiable, Hashable {
         self.ruleBookInfo = RuleBookInfo()
         self.ruleToc = RuleToc()
         self.ruleContent = RuleContent()
+        self.ruleExplore = RuleSearch()
         self.replaceRule = nil
+        self.loginUrl = nil
+        self.loginUi = nil
+        self.loginCheckJs = nil
+        self.loginInfo = nil
         self.charset = nil
         self.status = nil
         self.statusDetail = nil
@@ -116,7 +131,12 @@ struct BookSource: Codable, Identifiable, Hashable {
         ruleBookInfo = (try? c.decode(RuleBookInfo.self, forKey: .ruleBookInfo)) ?? RuleBookInfo()
         ruleToc = (try? c.decode(RuleToc.self, forKey: .ruleToc)) ?? RuleToc()
         ruleContent = (try? c.decode(RuleContent.self, forKey: .ruleContent)) ?? RuleContent()
+        ruleExplore = (try? c.decode(RuleSearch.self, forKey: .ruleExplore)) ?? RuleSearch()
         replaceRule = try? c.decode(String.self, forKey: .replaceRule)
+        loginUrl = try? c.decode(String.self, forKey: .loginUrl)
+        loginUi = try? c.decode(String.self, forKey: .loginUi)
+        loginCheckJs = try? c.decode(String.self, forKey: .loginCheckJs)
+        loginInfo = try? c.decode(String.self, forKey: .loginInfo)
         charset = try? c.decode(String.self, forKey: .charset)
         status = try? c.decode(String.self, forKey: .status)
         statusDetail = try? c.decode(String.self, forKey: .statusDetail)

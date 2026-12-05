@@ -50,6 +50,8 @@ struct RootView: View {
         TabView {
             LibraryView()
                 .tabItem { Label("书架", systemImage: "books.vertical") }
+            ExploreView()
+                .tabItem { Label("发现", systemImage: "sparkles") }
             SearchView()
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }
             SubscriptionsView()

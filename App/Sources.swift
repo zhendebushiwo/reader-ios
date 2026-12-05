@@ -12,6 +12,7 @@ struct SourcesView: View {
     @State private var showFile = false
     @State private var results: [UUID: String] = [:]
     @State private var alertMsg: String?
+    @State private var loginTarget: BookSource?
 
     var body: some View {
         ZStack {
@@ -46,6 +47,12 @@ struct SourcesView: View {
             }
         }
         .sheet(isPresented: $showImport) { importSheet }
+        .sheet(item: $loginTarget) { src in
+            LoginSheet(source: src) { cookies in
+                store.setLogin(src.id, cookies: cookies)
+                alertMsg = cookies.isEmpty ? "没有捕获到登录 Cookie" : "登录态已保存（\(cookies.count) 个 Cookie）"
+            }
+        }
         .fileImporter(isPresented: $showFile, allowedContentTypes: [.json, .text, .data]) { result in
             switch result {
             case .success(let url):
@@ -104,6 +111,14 @@ struct SourcesView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if s.loginUrl?.isEmpty == false {
+                    Button(s.loginInfo?.isEmpty == false ? "已登录" : "登录") {
+                        loginTarget = s
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Color(red: 0.15, green: 0.45, blue: 0.75))
+                }
+
                 Button("校验") {
                     results[s.id] = "校验中…"
                     Task {
