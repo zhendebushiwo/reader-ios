@@ -63,6 +63,7 @@ struct BookSource: Codable, Identifiable, Hashable {
     var loginUi: String?
     var loginCheckJs: String?
     var loginInfo: String?
+    var jsLib: String?
     var charset: String?
     var status: String?
     var statusDetail: String?
@@ -88,6 +89,7 @@ struct BookSource: Codable, Identifiable, Hashable {
         case loginUi
         case loginCheckJs
         case loginInfo
+        case jsLib
         case charset = "bookSourceCharset"
         case status
         case statusDetail
@@ -110,6 +112,7 @@ struct BookSource: Codable, Identifiable, Hashable {
         self.loginUi = nil
         self.loginCheckJs = nil
         self.loginInfo = nil
+        self.jsLib = nil
         self.charset = nil
         self.status = nil
         self.statusDetail = nil
@@ -137,6 +140,7 @@ struct BookSource: Codable, Identifiable, Hashable {
         loginUi = try? c.decode(String.self, forKey: .loginUi)
         loginCheckJs = try? c.decode(String.self, forKey: .loginCheckJs)
         loginInfo = try? c.decode(String.self, forKey: .loginInfo)
+        jsLib = try? c.decode(String.self, forKey: .jsLib)
         charset = try? c.decode(String.self, forKey: .charset)
         status = try? c.decode(String.self, forKey: .status)
         statusDetail = try? c.decode(String.self, forKey: .statusDetail)

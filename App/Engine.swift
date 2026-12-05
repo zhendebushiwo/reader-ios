@@ -22,7 +22,14 @@ enum Engine {
 
     /// URL 里可带 `,{"method":"POST","body":"...","charset":"gbk"}`
     static func request(template: String, ctx: RuleContext, src: BookSource) -> Net.Req {
-        var raw = Rule.render(template, ctx: ctx)
+        let trimmed = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        var raw: String
+        if trimmed.hasPrefix("@js:") || trimmed.hasPrefix("<js>") {
+            raw = Rule.text(template, node: nil, ctx: ctx) ?? ""
+        } else {
+            raw = Rule.render(template, ctx: ctx)
+        }
+        if raw.isEmpty { raw = Rule.render(template, ctx: ctx) }
         var method = Net.Method.GET
         var body: String?
         var charset: String?
@@ -83,7 +90,10 @@ enum Engine {
     /// 搜索 / 发现共用的书单解析
     static func parseBookList(html: String, src: BookSource, rules r: RuleSearch, ctx: inout RuleContext) throws -> [Book] {
         var books: [Book] = []
-        if let lr = r.bookList, lr.hasPrefix("$"), let root = jsonOf(html), let path = JSONPath.value(lr, json: root) {
+        var jsonRule: String?
+        if let lr = r.bookList, lr.hasPrefix("@json:") { jsonRule = String(lr.dropFirst(6)) }
+        else if let lr = r.bookList, lr.hasPrefix("$") { jsonRule = lr }
+        if let jr = jsonRule, let root = jsonOf(html), let path = JSONPath.value(jr, json: root) {
             let items: [Any]
             if let arr = path as? [Any] { items = arr } else { items = [path] }
             for item in items {
@@ -98,6 +108,18 @@ enum Engine {
         ctx.doc = doc
         let listRule = r.bookList ?? ""
         var nodes = Rule.elements(listRule, from: doc)
+        if nodes.isEmpty, let root = jsonOf(html), !listRule.isEmpty, !listRule.hasPrefix("@css") {
+            let path = listRule.hasPrefix("@json:") ? String(listRule.dropFirst(6)) : listRule
+            if let v = JSONPath.value(path, json: root) {
+                let items = flatten(v)
+                for item in items {
+                    var ictx = ctx
+                    ictx.json = item
+                    if let b = makeBook(src, node: nil, ctx: ictx, rules: r) { books.append(b) }
+                }
+                return books
+            }
+        }
         if nodes.isEmpty {
             // 兜底：按常见书单结构再试一次
             for alt in [".book-item", ".bookbox", ".result-item", "li.item", ".grid tr", "article"] {
@@ -233,11 +255,31 @@ enum Engine {
             pctx.html = pageHTML
             pctx.base = current
             let r = src.ruleToc
-            var listRule = r.chapterList ?? ""
-            if listRule.isEmpty || Rule.elements(listRule, from: pageDoc).isEmpty {
-                listRule = "tag.li"
+            let listRule = r.chapterList ?? ""
+            if !listRule.isEmpty, let root = jsonOf(pageHTML), Rule.elements(listRule, from: pageDoc).isEmpty {
+                let path = listRule.hasPrefix("@json:") ? String(listRule.dropFirst(6)) : listRule
+                if let v = JSONPath.value(path, json: root) {
+                    let items = flatten(v)
+                    for item in items {
+                        var ictx = pctx
+                        ictx.json = item
+                        var title = Rule.text(r.chapterName ?? "$.title", node: nil, ctx: ictx) ?? ""
+                        var url = Rule.text(r.chapterUrl ?? "$.url", node: nil, ctx: ictx) ?? ""
+                        if title.isEmpty && url.isEmpty { continue }
+                        if url.isEmpty, let id = JSONPath.value("$.id", json: item) { url = "\(id)" }
+                        url = Rule.absolute(url, base: current)
+                        if title.isEmpty { title = "第 \(chapters.count + 1) 章" }
+                        chapters.append(Chapter(title: title, url: url, index: chapters.count))
+                    }
+                    if !chapters.isEmpty { break }
+                }
             }
-            let nodes = Rule.elements(listRule, from: pageDoc)
+            var nodesRule = listRule
+            var nodes = Rule.elements(nodesRule, from: pageDoc)
+            if nodes.isEmpty && !listRule.isEmpty && Rule.elements(listRule, from: pageDoc).isEmpty {
+                nodesRule = "tag.li"
+                nodes = Rule.elements(nodesRule, from: pageDoc)
+            }
             if nodes.isEmpty { break }
             for n in nodes {
                 let title = Rule.text(r.chapterName ?? "tag.a@text", node: n, ctx: pctx)
@@ -260,6 +302,17 @@ enum Engine {
             current = nextURL
         }
         return chapters
+    }
+
+    static func flatten(_ v: Any) -> [Any] {
+        if let arr = v as? [Any] {
+            var out: [Any] = []
+            for x in arr {
+                if let inner = x as? [Any] { out += inner } else { out.append(x) }
+            }
+            return out
+        }
+        return [v]
     }
 
     static func headers(_ src: BookSource, url: String) -> [String: String] {

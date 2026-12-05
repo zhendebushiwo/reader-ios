@@ -69,11 +69,25 @@ enum Rule {
         case "source.bookSourceName": return ctx.source?.name ?? ""
         case "": return ""
         default:
-            if key.contains("(") || key.hasPrefix("java.") {
+            if key.hasPrefix("$") {
+                if let json = ctx.json, let v = JSONPath.value(key, json: json) {
+                    if let s = v as? String { return s }
+                    if let n = v as? NSNumber { return n.stringValue }
+                }
+                return ""
+            }
+            let exprChars = CharacterSet(charactersIn: "()?+*'\":,")
+            if key.rangeOfCharacter(from: exprChars) != nil || key.hasPrefix("java.") || key.hasPrefix("encodeURI") {
                 return js("(" + key + ")", ctx: ctx) ?? ""
             }
             return ""
         }
+    }
+
+    private static func withResult(_ ctx: RuleContext, _ value: String?) -> RuleContext {
+        var c = ctx
+        c.html = value
+        return c
     }
 
     // MARK: - 取值
@@ -81,6 +95,23 @@ enum Rule {
     static func text(_ rule: String?, node: Element?, ctx: RuleContext) -> String? {
         guard var r = rule?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return nil }
         r = render(r, ctx: ctx)
+        if let rj = r.range(of: "@js:") {
+            let prefix = String(r[..<rj.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let code = String(r[rj.upperBound...])
+            let base = prefix.isEmpty ? ctx.html : text(prefix, node: node, ctx: ctx)
+            var out = js(code, ctx: ctx, result: base)
+            if let out, out.hasPrefix("[") || out.hasPrefix("{") { return out }
+            return out
+        }
+        if let s1 = r.range(of: "<js>"), let e1 = r.range(of: "</js>", range: s1.upperBound..<r.endIndex) {
+            let prefix = String(r[..<s1.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let code = String(r[s1.upperBound..<e1.lowerBound])
+            let suffix = String(r[e1.upperBound...]).trimmingCharacters(in: .whitespaces)
+            let base = prefix.isEmpty ? ctx.html : text(prefix, node: node, ctx: ctx)
+            guard var out = js(code, ctx: ctx, result: base) else { return nil }
+            if !suffix.isEmpty { out = Rule.text(suffix, node: node, ctx: withResult(ctx, out)) ?? out }
+            return out
+        }
         let (core, regex, repl) = splitRegex(r)
         var results: [String] = []
         for alt in core.components(separatedBy: "||") {
@@ -99,18 +130,27 @@ enum Rule {
 
     static func elements(_ rule: String?, from root: Element) -> [Element] {
         guard let raw = rule?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return [] }
+        let core = splitRegex(raw).0
         var out: [Element] = []
-        for alt in raw.components(separatedBy: "||") {
+        for alt in core.components(separatedBy: "||") {
             let a = alt.trimmingCharacters(in: .whitespaces)
-            if a.isEmpty { continue }
-            if a.hasPrefix("@css:") || a.hasPrefix("css:") {
-                let q = a.hasPrefix("@css:") ? String(a.dropFirst(5)) : String(a.dropFirst(4))
-                out += (try? root.select(q).array()) ?? []
-            } else if a.hasPrefix("$") {
-                continue
-            } else if let first = segments(a).first {
-                out += select(first, in: [root])
+            if a.isEmpty || a.hasPrefix("$") || a.hasPrefix("<js>") { continue }
+            var cur: [Element] = [root]
+            for seg in segments(a) {
+                let s = seg.trimmingCharacters(in: .whitespaces)
+                if s.isEmpty { continue }
+                if s.hasPrefix("@css:") || s.hasPrefix("css:") {
+                    let q = s.hasPrefix("@css:") ? String(s.dropFirst(5)) : String(s.dropFirst(4))
+                    cur = cur.flatMap { (try? $0.select(q).array()) ?? [] }
+                } else if s.hasPrefix("@js:") || s.hasPrefix("js:") {
+                    break
+                } else if attributeNames.contains(s.lowercased()) {
+                    continue
+                } else {
+                    cur = cur.flatMap { select(s, in: [$0]) }
+                }
             }
+            out = cur
             if !out.isEmpty { break }
         }
         return out
@@ -329,6 +369,15 @@ enum Rule {
         let cookie: @convention(block) (String) -> String = { url in
             Net.cookieHeader(Net.loginCookies(ctx.source?.loginInfo), for: url)
         }
+        let getString: @convention(block) (String) -> String = { rule in
+            Rule.text(rule, node: ctx.doc, ctx: ctx) ?? ""
+        }
+        let post: @convention(block) (String, String) -> String = { url, body in
+            Net.syncPost(url, body: body, referer: ctx.base) ?? ""
+        }
+        let aes: @convention(block) (String, String, String, String) -> String = { data, key, mode, iv in
+            aesDecodeToString(data, key: key, mode: mode, iv: iv) ?? ""
+        }
 
         c.setObject(unsafeBitCast(ajax, to: AnyObject.self), forKeyedSubscript: "jsAjax" as NSString)
         c.setObject(unsafeBitCast(ajaxAll, to: AnyObject.self), forKeyedSubscript: "jsAjaxAll" as NSString)
@@ -336,6 +385,9 @@ enum Rule {
         c.setObject(unsafeBitCast(b64d, to: AnyObject.self), forKeyedSubscript: "jsB64D" as NSString)
         c.setObject(unsafeBitCast(md5, to: AnyObject.self), forKeyedSubscript: "jsMD5" as NSString)
         c.setObject(unsafeBitCast(cookie, to: AnyObject.self), forKeyedSubscript: "jsCookie" as NSString)
+        c.setObject(unsafeBitCast(getString, to: AnyObject.self), forKeyedSubscript: "jsGetString" as NSString)
+        c.setObject(unsafeBitCast(post, to: AnyObject.self), forKeyedSubscript: "jsPost" as NSString)
+        c.setObject(unsafeBitCast(aes, to: AnyObject.self), forKeyedSubscript: "jsAes" as NSString)
 
         c.setObject(result ?? "", forKeyedSubscript: "__result" as NSString)
         c.setObject(ctx.base, forKeyedSubscript: "__baseUrl" as NSString)
@@ -344,7 +396,13 @@ enum Rule {
         if let html = ctx.html { c.setObject(html, forKeyedSubscript: "__html" as NSString) }
 
         let preamble = """
+        var __store = {};
         var java = {
+            post: function(u, b){ return jsPost(String(u), String(b === undefined ? '' : b)); },
+            getString: function(r){ return jsGetString(String(r)); },
+            put: function(k, v){ __store[String(k)] = v; },
+            get: function(k){ return __store[String(k)]; },
+            aesBase64DecodeToString: function(s, k, t, iv){ return jsAes(String(s), String(k), String(t === undefined ? '' : t), String(iv === undefined ? '' : iv)); },
             ajax: function(u){ return jsAjax(String(u)); },
             ajaxAll: function(list){ return jsAjaxAll(list); },
             base64Encode: function(s){ return jsB64E(String(s)); },
@@ -363,6 +421,16 @@ enum Rule {
         var html = __html;
         """
         c.evaluateScript(preamble)
+            if let src = ctx.source, let d = try? JSONSerialization.data(withJSONObject: sourceJSON(src)),
+               let s = String(data: d, encoding: .utf8) {
+                c.evaluateScript("""
+                var source = JSON.parse(\(jsStringLiteral(s)));
+                source.getKey = function(){ return String(source.bookSourceUrl || ''); };
+                """)
+            }
+        if let lib = ctx.source?.jsLib, !lib.isEmpty {
+            c.evaluateScript(lib)
+        }
         if let json = ctx.json, let d = try? JSONSerialization.data(withJSONObject: json),
            let s = String(data: d, encoding: .utf8) {
             c.evaluateScript("var json = JSON.parse(\(jsStringLiteral(s)));")
@@ -377,6 +445,60 @@ enum Rule {
         guard let d = try? JSONSerialization.data(withJSONObject: [s]),
               let arr = String(data: d, encoding: .utf8) else { return "\"\"" }
         return String(arr.dropFirst().dropLast())
+    }
+
+    static func sourceJSON(_ src: BookSource) -> [String: Any] {
+        var d: [String: Any] = [
+            "bookSourceUrl": src.url,
+            "bookSourceName": src.name,
+            "bookSourceGroup": src.group ?? "",
+            "enabled": src.enabled,
+            "searchUrl": src.searchUrl ?? "",
+            "exploreUrl": src.exploreUrl ?? "",
+            "header": src.header ?? "",
+            "loginUrl": src.loginUrl ?? "",
+            "bookSourceType": src.type
+        ]
+        if let search = try? JSONEncoder().encode(src.ruleSearch),
+           let obj = try? JSONSerialization.jsonObject(with: search) { d["ruleSearch"] = obj }
+        if let toc = try? JSONEncoder().encode(src.ruleToc),
+           let obj = try? JSONSerialization.jsonObject(with: toc) { d["ruleToc"] = obj }
+        if let info = try? JSONEncoder().encode(src.ruleBookInfo),
+           let obj = try? JSONSerialization.jsonObject(with: info) { d["ruleBookInfo"] = obj }
+        if let content = try? JSONEncoder().encode(src.ruleContent),
+           let obj = try? JSONSerialization.jsonObject(with: content) { d["ruleContent"] = obj }
+        return d
+    }
+
+    /// AES 解密（base64 输入），支持 ECB/CBC + PKCS5/7
+    static func aesDecodeToString(_ data: String, key: String, mode: String, iv: String) -> String? {
+        guard let cipher = Data(base64Encoded: data), !cipher.isEmpty,
+              let keyData = key.data(using: .utf8) else { return nil }
+        let isCBC = mode.uppercased().contains("CBC")
+        var opts = CCOptions(kCCOptionPKCS7Padding)
+        if !isCBC { opts = CCOptions(kCCOptionPKCS7Padding | kCCOptionECBMode) }
+        let ivData = iv.isEmpty ? Data(count: 16) : (iv.data(using: .utf8) ?? Data(count: 16))
+        let keyLen = keyData.count
+        let keyBytes = [UInt8](keyData)
+        var buffer = Data(count: cipher.count + 16)
+        var numBytes: Int = 0
+        let status: Int32 = buffer.withUnsafeMutableBytes { outPtr in
+            cipher.withUnsafeBytes { inPtr in
+                keyData.withUnsafeBytes { keyPtr in
+                    ivData.withUnsafeBytes { ivPtr in
+                        CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), opts,
+                                keyPtr.baseAddress, keyLen,
+                                isCBC ? ivPtr.baseAddress : nil,
+                                inPtr.baseAddress, cipher.count,
+                                outPtr.baseAddress, outPtr.count,
+                                &numBytes)
+                    }
+                }
+            }
+        }
+        guard status == CCCryptorStatus(kCCSuccess), numBytes > 0 else { return nil }
+        let outData = buffer.prefix(numBytes)
+        return String(data: outData, encoding: .utf8)
     }
 
     static func md5Hex(_ s: String) -> String {

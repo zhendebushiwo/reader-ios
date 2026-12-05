@@ -136,7 +136,8 @@ enum Net {
     }
 
     private static func direct(_ r: Req) async throws -> String {
-        guard let url = URL(string: r.url) else { throw Failure.badURL }
+        let encoded = r.url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? r.url
+        guard let url = URL(string: r.url) ?? URL(string: encoded) else { throw Failure.badURL }
         var req = URLRequest(url: url)
         req.timeoutInterval = r.timeout
         req.httpMethod = r.method.rawValue
@@ -159,11 +160,23 @@ enum Net {
     }
 
     /// 阻塞式抓取，供 JS 规则里的 java.ajax 使用
-    static func sync(_ url: String, referer: String? = nil) -> String? {
+    static func sync(_ url: String, referer: String? = nil, headers: [String: String] = [:]) -> String? {
         var result: String?
         let sem = DispatchSemaphore(value: 0)
         Task {
-            result = try? await fetch(Req(url: url, referer: referer))
+            result = try? await fetch(Req(url: url, headers: headers, referer: referer))
+            sem.signal()
+        }
+        if sem.wait(timeout: .now() + 30) == .timedOut { return nil }
+        return result
+    }
+
+    /// 阻塞式 POST，供 JS 的 java.post 使用
+    static func syncPost(_ url: String, body: String, referer: String? = nil) -> String? {
+        var result: String?
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            result = try? await fetch(Req(url: url, method: .POST, body: body, referer: referer))
             sem.signal()
         }
         if sem.wait(timeout: .now() + 30) == .timedOut { return nil }
