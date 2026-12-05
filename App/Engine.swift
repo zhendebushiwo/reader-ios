@@ -197,7 +197,7 @@ enum Engine {
             }
             if raw.count < 20 {
                 let ps = (try? doc.select("p").array()) ?? []
-                raw = ps.map { $0.text() }.filter { $0.count > 8 }.joined(separator: "\n\n")
+                raw = ps.map { (try? $0.text()) ?? "" }.filter { $0.count > 8 }.joined(separator: "\n\n")
             }
             let text = Rule.plain(raw)
             if !text.isEmpty { pieces.append(text) }

@@ -42,7 +42,7 @@ enum Rule {
 
         var value: String?
         if body.isEmpty {
-            value = node?.text()
+            value = safeText(node)
         } else if body.contains("{{") {
             value = render(body, node: node, ctx: ctx)
         } else if body.hasPrefix("@js:") || body.hasPrefix("<js>") {
@@ -81,19 +81,29 @@ enum Rule {
         return attribute(first, attr, ctx: ctx)
     }
 
+    private static func safeText(_ el: Element?) -> String {
+        guard let el else { return "" }
+        return (try? el.text()) ?? ""
+    }
+
+    private static func ownText(_ el: Element) -> String {
+        el.getChildNodes().compactMap { $0 as? TextNode }
+            .map { $0.getWholeText() }.joined()
+    }
+
     private static func attribute(_ el: Element, _ attr: String?, ctx: RuleContext) -> String? {
-        guard let attr, !attr.isEmpty else { return el.text() }
+        guard let attr, !attr.isEmpty else { return safeText(el) }
         switch attr.lowercased() {
         case "text", "content", "textcontent":
-            return el.text()
+            return safeText(el)
         case "owntext":
-            return el.ownText()
+            return ownText(el)
         case "textnodes":
             return el.textNodes().map { $0.text() }.joined(separator: "\n")
         case "html", "all":
-            return (try? el.html()) ?? el.text()
+            return (try? el.html()) ?? safeText(el)
         case "outerhtml":
-            return (try? el.outerHtml()) ?? el.text()
+            return (try? el.outerHtml()) ?? safeText(el)
         case "href", "src":
             let v = (try? el.attr(attr)) ?? ""
             return v.isEmpty ? nil : absolute(v, base: ctx.base)
@@ -206,7 +216,7 @@ enum Rule {
         case "baseUrl":
             return ctx.base
         case "result":
-            return node?.text() ?? ""
+            return safeText(node)
         default:
             break
         }
@@ -240,8 +250,8 @@ enum Rule {
         js.setObject(ctx.base, forKeyedSubscript: "baseUrl" as NSString)
         js.setObject(ctx.searchKey, forKeyedSubscript: "searchKey" as NSString)
         js.setObject(ctx.page, forKeyedSubscript: "page" as NSString)
-        js.setObject(node?.text() ?? "", forKeyedSubscript: "result" as NSString)
-        js.setObject(node?.text() ?? "", forKeyedSubscript: "html" as NSString)
+        js.setObject(safeText(node), forKeyedSubscript: "result" as NSString)
+        js.setObject(safeText(node), forKeyedSubscript: "html" as NSString)
         if let book = ctx.book {
             js.setObject(["name": book.name, "author": book.author, "url": book.bookUrl], forKeyedSubscript: "book" as NSString)
         }
