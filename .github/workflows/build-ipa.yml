@@ -1,0 +1,33 @@
+name: build-ipa
+on: workflow_dispatch
+jobs:
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls /Applications | grep -E 'Xcode' || true
+          NEW=$(ls /Applications | grep -E '^Xcode_[0-9]+' | sort -V | tail -1)
+          if [ -n "$NEW" ]; then sudo xcode-select -s "/Applications/$NEW"; fi
+          xcodebuild -version
+
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: |
+          xcodebuild -project Reader.xcodeproj -scheme Reader \
+            -sdk iphoneos -configuration Release -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Package ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Reader.app Payload/
+          zip -qr Reader.ipa Payload
+          ls -lh Reader.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reader-ipa
+          path: Reader.ipa

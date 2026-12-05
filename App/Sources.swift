@@ -1,0 +1,387 @@
+import SwiftUI
+
+// MARK: - 书源管理
+
+struct SourcesView: View {
+    @EnvironmentObject var store: Store
+    @State private var showImport = false
+    @State private var pasteText = ""
+    @State private var showFile = false
+    @State private var results: [UUID: String] = [:]
+    @State private var alertMsg: String?
+
+    var body: some View {
+        ZStack {
+            PageBackground()
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    if store.sources.isEmpty {
+                        EmptyHint(icon: "tray.and.arrow.down", title: "还没有书源", detail: "粘贴阅读3.0（legado）书源 JSON，或从文件导入")
+                            .frame(height: 340)
+                    }
+                    ForEach(store.sources) { s in
+                        sourceCard(s)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+        }
+        .navigationTitle("书源管理")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { showImport = true } label: { Label("粘贴 JSON 导入", systemImage: "doc.on.clipboard") }
+                    Button { showFile = true } label: { Label("从文件导入", systemImage: "folder") }
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .sheet(isPresented: $showImport) { importSheet }
+        .fileImporter(isPresented: $showFile, allowedContentTypes: [.json, .text, .data]) { result in
+            switch result {
+            case .success(let url):
+                _ = url.startAccessingSecurityScopedResource()
+                if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
+                    let n = store.importSources(json: text)
+                    alertMsg = n > 0 ? "已导入 \(n) 个书源" : "不是有效的书源 JSON"
+                } else {
+                    alertMsg = "文件读取失败"
+                }
+                url.stopAccessingSecurityScopedResource()
+            case .failure:
+                alertMsg = "文件选择失败"
+            }
+        }
+        .alert(item: Binding(get: { alertMsg.map { AlertItem(text: $0) } }, set: { if $0 == nil { alertMsg = nil } })) { item in
+            Alert(title: Text(item.text))
+        }
+    }
+
+    private func sourceCard(_ s: BookSource) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(s.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(Color(white: 0.15))
+                    Text(s.url)
+                        .font(.system(size: 10))
+                        .foregroundColor(Color(white: 0.58))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Toggle("", isOn: Binding(
+                    get: { s.enabled },
+                    set: { _ in store.toggleSource(s) }
+                ))
+                .labelsHidden()
+                .tint(Color(white: 0.3))
+            }
+            HStack(spacing: 8) {
+                if let group = s.group, !group.isEmpty {
+                    Text(group)
+                        .font(.system(size: 10))
+                        .foregroundColor(Color(white: 0.5))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color(white: 0.95)))
+                }
+                if let r = results[s.id] {
+                    Text(r)
+                        .font(.system(size: 10))
+                        .foregroundColor(r.hasPrefix("通过") ? Color(red: 0.2, green: 0.55, blue: 0.3) : Color(red: 0.7, green: 0.3, blue: 0.25))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Button("校验") {
+                    results[s.id] = "校验中…"
+                    Engine.validate(s) { ok, msg in results[s.id] = msg }
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(Color(white: 0.25))
+
+                Button {
+                    store.deleteSource(s)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(white: 0.6))
+                }
+            }
+        }
+        .padding(12)
+        .glassCard(radius: 16)
+    }
+
+    private var importSheet: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                TextEditor(text: $pasteText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.9), lineWidth: 1))
+                    .frame(minHeight: 320)
+                Text("支持单个书源、书源数组，或 {\"bookSources\":[...]} 格式")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(16)
+            .navigationTitle("导入书源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { showImport = false; pasteText = "" }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("导入") {
+                        let n = store.importSources(json: pasteText)
+                        showImport = false
+                        pasteText = ""
+                        alertMsg = n > 0 ? "已导入 \(n) 个书源" : "解析失败，请检查 JSON"
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
+
+struct AlertItem: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+// MARK: - 订阅源
+
+struct SubscriptionsView: View {
+    @EnvironmentObject var store: Store
+    @State private var showAdd = false
+    @State private var name = ""
+    @State private var url = ""
+    @State private var opened: Subscription?
+    @State private var items: [FeedItem] = []
+    @State private var loading = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                PageBackground()
+                if store.subscriptions.isEmpty {
+                    EmptyHint(icon: "dot.radiowaves.left.and.right", title: "还没有订阅源", detail: "添加 RSS / Atom 地址，随时看更新")
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(store.subscriptions) { s in
+                                Button {
+                                    open(s)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(s.name)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(Color(white: 0.15))
+                                        Text(s.url)
+                                            .font(.system(size: 10))
+                                            .foregroundColor(Color(white: 0.58))
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                                    .glassCard(radius: 16)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        store.subscriptions.removeAll { $0.id == s.id }
+                                    } label: { Label("删除", systemImage: "trash") }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                }
+            }
+            .navigationTitle("订阅")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showAdd = true } label: { Image(systemName: "plus") }
+                }
+            }
+            .sheet(isPresented: $showAdd) {
+                NavigationStack {
+                    Form {
+                        TextField("名称", text: $name)
+                        TextField("RSS 地址", text: $url)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    .navigationTitle("添加订阅源")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("取消") { showAdd = false }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("添加") {
+                                guard !url.isEmpty else { return }
+                                store.subscriptions.append(Subscription(name: name.isEmpty ? "订阅" : name, url: url))
+                                name = ""; url = ""; showAdd = false
+                            }
+                        }
+                    }
+                }
+                .presentationDetents([.height(220)])
+            }
+            .sheet(item: $opened) { s in
+                FeedView(sub: s)
+            }
+        }
+    }
+
+    private func open(_ s: Subscription) {
+        opened = s
+        items = []
+        loading = true
+        Engine.feed(s.url) { list in
+            items = list
+            loading = false
+        }
+    }
+}
+
+struct FeedView: View {
+    let sub: Subscription
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [FeedItem] = []
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                PageBackground()
+                if loading {
+                    ProgressView("加载中…")
+                } else if items.isEmpty {
+                    EmptyHint(icon: "doc.text", title: "没有解析到条目", detail: "该地址可能不是标准 RSS/Atom")
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(items) { it in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(it.title)
+                                        .font(.system(size: 14, weight: .semibold))
+                                    if !it.summary.isEmpty {
+                                        Text(it.summary)
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(4)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                                .glassCard(radius: 16)
+                            }
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .navigationTitle(sub.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
+            }
+        }
+        .onAppear {
+            Engine.feed(sub.url) { list in items = list; loading = false }
+        }
+    }
+}
+
+// MARK: - 替换净化
+
+struct ReplaceRulesView: View {
+    @EnvironmentObject var store: Store
+    @State private var showAdd = false
+    @State private var name = ""
+    @State private var pattern = ""
+    @State private var replacement = ""
+
+    var body: some View {
+        ZStack {
+            PageBackground()
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(store.replaceRules) { r in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(r.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { r.enabled },
+                                    set: { v in
+                                        if let i = store.replaceRules.firstIndex(where: { $0.id == r.id }) {
+                                            store.replaceRules[i].enabled = v
+                                        }
+                                    }
+                                ))
+                                .labelsHidden()
+                                .tint(Color(white: 0.3))
+                            }
+                            Text(r.pattern)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+                        .padding(12)
+                        .glassCard(radius: 16)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.replaceRules.removeAll { $0.id == r.id }
+                            } label: { Label("删除", systemImage: "trash") }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .navigationTitle("替换净化")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showAdd = true } label: { Image(systemName: "plus") }
+            }
+        }
+        .sheet(isPresented: $showAdd) {
+            NavigationStack {
+                Form {
+                    TextField("规则名称", text: $name)
+                    TextField("匹配内容（正则）", text: $pattern)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("替换为（空则删除）", text: $replacement)
+                        .textInputAutocapitalization(.never)
+                }
+                .navigationTitle("新增净化规则")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { Button("取消") { showAdd = false } }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("保存") {
+                            guard !pattern.isEmpty else { return }
+                            store.replaceRules.append(ReplaceRule(name: name.isEmpty ? "规则" : name,
+                                                                  pattern: pattern,
+                                                                  replacement: replacement))
+                            name = ""; pattern = ""; replacement = ""; showAdd = false
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+    }
+}
