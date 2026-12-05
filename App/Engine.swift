@@ -301,7 +301,47 @@ enum Engine {
             pageHTML = p
             current = nextURL
         }
+        if chapters.isEmpty {
+            chapters = genericChapters(html: pageHTML, base: current)
+        }
+        if chapters.isEmpty, let id = bookID(from: book.bookUrl) {
+            let pageURL = "https://fanqienovel.com/page/\(id)"
+            if let p = try? await Net.fetch(Net.Req(url: pageURL, headers: headers(src, url: pageURL), referer: baseURL(src))) {
+                chapters = genericChapters(html: p, base: pageURL)
+            }
+        }
         return chapters
+    }
+
+    /// 目录兜底：扫描页面里的章节链接
+    static func genericChapters(html: String, base: String) -> [Chapter] {
+        guard let doc = try? SwiftSoup.parse(html) else { return [] }
+        let anchors = (try? doc.select("a[href]").array()) ?? []
+        var seen: Set<String> = []
+        var out: [Chapter] = []
+        for a in anchors {
+            let href = (try? a.attr("href")) ?? ""
+            let title = ((try? a.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !href.isEmpty, !title.isEmpty, title.count <= 60 else { continue }
+            let abs = Rule.absolute(href, base: base)
+            guard !abs.isEmpty, !seen.contains(abs) else { continue }
+            let isChapter = href.contains("/reader/") || href.contains("chapter") || href.contains("book") ||
+                title.contains("章") || title.contains("节") || title.contains("回") || title.contains("卷")
+            guard isChapter else { continue }
+            seen.insert(abs)
+            out.append(Chapter(title: title, url: abs, index: out.count))
+        }
+        return out.count > 2 ? out : []
+    }
+
+    static func bookID(from url: String) -> String? {
+        if let r = url.range(of: "bookId=[0-9]+", options: .regularExpression) {
+            return String(url[r]).replacingOccurrences(of: "bookId=", with: "")
+        }
+        if let r = url.range(of: "/page/[0-9]+", options: .regularExpression) {
+            return String(url[r]).replacingOccurrences(of: "/page/", with: "")
+        }
+        return nil
     }
 
     static func flatten(_ v: Any) -> [Any] {

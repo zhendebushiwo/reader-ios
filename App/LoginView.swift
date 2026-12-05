@@ -14,7 +14,7 @@ struct LoginSheet: View {
         NavigationStack {
             ZStack {
                 Color.white.ignoresSafeArea()
-                if let url = URL(string: source.loginUrl ?? source.url) {
+                if let url = URL(string: LoginSheet.loginURL(source)) {
                     LoginWebView(url: url, webView: $webView)
                         .ignoresSafeArea(edges: .bottom)
                 } else {
@@ -37,7 +37,7 @@ struct LoginSheet: View {
 
     private func collect() {
         guard let wv = webView else { dismiss(); return }
-        let srcHost = URL(string: source.loginUrl ?? source.url)?.host ?? ""
+        let srcHost = URL(string: LoginSheet.loginURL(source))?.host ?? ""
         wv.configuration.websiteDataStore.httpCookieStore.getAllCookies { list in
             let mapped = list
                 .filter { c in
@@ -51,6 +51,18 @@ struct LoginSheet: View {
                 dismiss()
             }
         }
+    }
+}
+
+extension LoginSheet {
+    /// loginUrl 可能是 JS（java.startBrowserAwait("https://…")），从中抽出真实地址
+    static func loginURL(_ source: BookSource) -> String {
+        let raw = (source.loginUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("http") { return raw }
+        if let r = raw.range(of: "https?://[^\"'\\)\\s]+", options: .regularExpression) {
+            return String(raw[r])
+        }
+        return source.url
     }
 }
 
