@@ -58,6 +58,9 @@ struct BookSource: Codable, Identifiable, Hashable {
     var ruleContent: RuleContent
     var replaceRule: String?
     var charset: String?
+    var status: String?
+    var statusDetail: String?
+    var checkedAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -75,6 +78,9 @@ struct BookSource: Codable, Identifiable, Hashable {
         case ruleContent
         case replaceRule
         case charset = "bookSourceCharset"
+        case status
+        case statusDetail
+        case checkedAt
     }
 
     init(name: String, url: String) {
@@ -89,6 +95,9 @@ struct BookSource: Codable, Identifiable, Hashable {
         self.ruleContent = RuleContent()
         self.replaceRule = nil
         self.charset = nil
+        self.status = nil
+        self.statusDetail = nil
+        self.checkedAt = nil
     }
 
     init(from decoder: Decoder) throws {
@@ -108,6 +117,9 @@ struct BookSource: Codable, Identifiable, Hashable {
         ruleContent = (try? c.decode(RuleContent.self, forKey: .ruleContent)) ?? RuleContent()
         replaceRule = try? c.decode(String.self, forKey: .replaceRule)
         charset = try? c.decode(String.self, forKey: .charset)
+        status = try? c.decode(String.self, forKey: .status)
+        statusDetail = try? c.decode(String.self, forKey: .statusDetail)
+        checkedAt = try? c.decode(Date.self, forKey: .checkedAt)
     }
 }
 

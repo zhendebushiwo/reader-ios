@@ -61,23 +61,37 @@ enum Rule {
         return (out?.isEmpty ?? true) ? nil : out
     }
 
+    /// 规则切成“选择器链 + 末尾属性”，例如 h3@a@text → (["h3","a"], "text")
+    static func segments(_ rule: String) -> ([String], String?) {
+        var body = rule.trimmingCharacters(in: .whitespaces)
+        if body.hasPrefix("@css:") { body = String(body.dropFirst(5)) }
+        var segs = body.components(separatedBy: "@").map { $0.trimmingCharacters(in: .whitespaces) }
+        if let last = segs.last, attrNames.contains(last.lowercased()) {
+            segs.removeLast()
+            return (segs, last.lowercased())
+        }
+        return (segs, nil)
+    }
+
+    /// 逐级下沉选择：每级都在上一级结果里查找
+    static func chain(_ segs: [String], from root: Element) -> [Element] {
+        var cur: [Element] = [root]
+        for seg in segs {
+            if seg.isEmpty { continue }
+            var next: [Element] = []
+            for n in cur { next.append(contentsOf: select(seg, in: n)) }
+            cur = next
+            if cur.isEmpty { return [] }
+        }
+        return cur
+    }
+
     private static func pathValue(_ rule: String, node: Element?, ctx: RuleContext) -> String? {
-        var path = rule
-        var attr: String?
-        if let idx = rule.lastIndex(of: "@") {
-            let p = String(rule[..<idx]).trimmingCharacters(in: .whitespaces)
-            let a = String(rule[rule.index(after: idx)...]).trimmingCharacters(in: .whitespaces)
-            path = p
-            attr = a.isEmpty ? nil : a
-        }
-        guard !path.isEmpty else {
-            guard let node else { return nil }
-            return attribute(node, attr, ctx: ctx)
-        }
-        let root: Element? = node ?? ctx.doc
-        guard let root else { return nil }
-        let list = select(path, in: root)
-        guard let first = list.first else { return nil }
+        let (segs, attr) = segments(rule)
+        guard let root: Element = node ?? ctx.doc else { return nil }
+        if segs.isEmpty { return attribute(root, attr, ctx: ctx) }
+        let nodes = chain(segs, from: root)
+        guard let first = nodes.first else { return nil }
         return attribute(first, attr, ctx: ctx)
     }
 
@@ -120,48 +134,38 @@ enum Rule {
         for alt in raw.components(separatedBy: "||") {
             var a = alt.trimmingCharacters(in: .whitespaces)
             if let r = a.range(of: "##") { a = String(a[..<r.lowerBound]) }
-            let list = elementsOne(a, from: root)
+            if a.isEmpty { continue }
+            let (segs, _) = segments(a)
+            let list = segs.isEmpty ? [] : chain(segs, from: root)
             if !list.isEmpty { return list }
         }
         return []
     }
 
-    private static func elementsOne(_ rule: String, from root: Element) -> [Element] {
-        // 形如 “父选择器@子选择器” 的列表规则
-        if rule.contains("@") {
-            let parts = rule.components(separatedBy: "@")
-            if parts.count == 2 {
-                let second = parts[1].trimmingCharacters(in: .whitespaces)
-                if !attrNames.contains(second.lowercased()) {
-                    let parents = select(parts[0], in: root)
-                    var out: [Element] = []
-                    for p in parents { out.append(contentsOf: select(second, in: p)) }
-                    if !out.isEmpty { return out }
-                }
-            }
-        }
-        return select(rule, in: root)
-    }
-
     static func select(_ path: String, in root: Element) -> [Element] {
-        let (sel, index) = normalize(path)
+        let (sel, range) = normalize(path)
         guard !sel.isEmpty else { return [] }
-        do {
-            let all = try root.select(sel).array()
-            guard let index else { return all }
-            let real = index < 0 ? all.count + index : index
-            guard real >= 0, real < all.count else { return [] }
-            return [all[real]]
-        } catch {
-            return []
-        }
+        let all: [Element]
+        do { all = try root.select(sel).array() } catch { return [] }
+        guard let range else { return all }
+        let start = range.0 < 0 ? all.count + range.0 : range.0
+        let endIndex = range.1.map { $0 < 0 ? all.count + $0 : $0 } ?? start
+        guard start >= 0, endIndex >= 0, start < all.count else { return [] }
+        let stop = min(endIndex, all.count - 1)
+        if start > stop { return [] }
+        return Array(all[start...stop])
     }
 
-    static func normalize(_ path: String) -> (String, Int?) {
+    /// (CSS 选择器, 序号区间)：.0 → (0,0)；.-1 → (-1,-1)；.2:3 → (2,3)
+    static func normalize(_ path: String) -> (String, (Int, Int?)?) {
         var p = path.trimmingCharacters(in: .whitespaces)
-        var index: Int?
-        if let r = p.range(of: "\\.(-?[0-9]+)$", options: .regularExpression) {
-            index = Int(String(p[r].dropFirst()))
+        var range: (Int, Int?)?
+        if let r = p.range(of: "\\.(-?[0-9]+)(?::-?[0-9]+)?$", options: .regularExpression) {
+            let nums = String(p[r]).dropFirst()
+            let parts = nums.components(separatedBy: ":")
+            if let first = Int(parts[0]) {
+                range = (first, parts.count > 1 ? Int(parts[1]) : nil)
+            }
             p.removeSubrange(r)
         }
         if p.hasPrefix("@css:") { p = String(p.dropFirst(5)) }
@@ -172,7 +176,7 @@ enum Rule {
             else if s.hasPrefix("tag.") { s = String(s.dropFirst(4)) }
             return s
         }.filter { !$0.isEmpty }.joined(separator: " ")
-        return (steps.isEmpty ? "*" : steps, index)
+        return (steps.isEmpty ? "*" : steps, range)
     }
 
     // MARK: - URL

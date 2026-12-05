@@ -32,6 +32,10 @@ struct SourcesView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button {
+                        results = [:]
+                        store.validateAll()
+                    } label: { Label("全部校验", systemImage: "checkmark.seal") }
                     Button { showImport = true } label: { Label("粘贴 JSON / 链接导入", systemImage: "doc.on.clipboard") }
                     Button { showFile = true } label: { Label("从文件导入", systemImage: "folder") }
                 } label: {
@@ -89,16 +93,20 @@ struct SourcesView: View {
                         .padding(.vertical, 3)
                         .background(Capsule().fill(Color(white: 0.95)))
                 }
-                if let r = results[s.id] {
+                if let r = results[s.id] ?? s.statusDetail.map({ $0 }) {
                     Text(r)
                         .font(.system(size: 10))
-                        .foregroundColor(r.hasPrefix("通过") ? Color(red: 0.2, green: 0.55, blue: 0.3) : Color(red: 0.7, green: 0.3, blue: 0.25))
+                        .foregroundColor(color(for: results[s.id] == nil ? s.status : nil))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Button("校验") {
                     results[s.id] = "校验中…"
-                    Engine.validate(s) { ok, msg in results[s.id] = msg }
+                    Task {
+                        let report = await Validator.check(s)
+                        results[s.id] = report.text
+                        store.setStatus(s.id, report)
+                    }
                 }
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(Color(white: 0.25))
@@ -114,6 +122,15 @@ struct SourcesView: View {
         }
         .padding(12)
         .glassCard(radius: 16)
+    }
+
+    private func color(for status: String?) -> Color {
+        switch status {
+        case "ready": return Color(red: 0.18, green: 0.55, blue: 0.30)
+        case "limited": return Color(red: 0.75, green: 0.52, blue: 0.10)
+        case "unreachable": return Color(red: 0.55, green: 0.45, blue: 0.75)
+        default: return Color(white: 0.45)
+        }
     }
 
     private var importSheet: some View {

@@ -48,6 +48,21 @@ final class Store: ObservableObject {
 
     // MARK: 书源
 
+    func setStatus(_ id: UUID, _ report: Validator.Report) {
+        guard let i = sources.firstIndex(where: { $0.id == id }) else { return }
+        sources[i].status = report.verdict.rawValue
+        sources[i].statusDetail = report.text
+        sources[i].checkedAt = Date()
+    }
+
+    func validateAll() {
+        let list = sources.filter { $0.enabled }
+        Validator.checkAll(list, onResult: { id, report in
+            self.setStatus(id, report)
+        }, completion: { })
+    }
+
+
     @discardableResult
     func importSources(urlString: String) async -> Int {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
