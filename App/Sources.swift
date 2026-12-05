@@ -6,6 +6,7 @@ struct SourcesView: View {
     @EnvironmentObject var store: Store
     @State private var showImport = false
     @State private var pasteText = ""
+    @State private var importURL = ""
     @State private var showFile = false
     @State private var results: [UUID: String] = [:]
     @State private var alertMsg: String?
@@ -31,7 +32,7 @@ struct SourcesView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button { showImport = true } label: { Label("粘贴 JSON 导入", systemImage: "doc.on.clipboard") }
+                    Button { showImport = true } label: { Label("粘贴 JSON / 链接导入", systemImage: "doc.on.clipboard") }
                     Button { showFile = true } label: { Label("从文件导入", systemImage: "folder") }
                 } label: {
                     Image(systemName: "plus")
@@ -124,7 +125,26 @@ struct SourcesView: View {
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.9), lineWidth: 1))
                     .frame(minHeight: 320)
-                Text("支持单个书源、书源数组，或 {\"bookSources\":[...]} 格式")
+                HStack(spacing: 8) {
+                    TextField("或粘贴书源订阅链接 https://…", text: $importURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(size: 12))
+                        .padding(9)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(white: 0.9), lineWidth: 1))
+                    Button("抓取") {
+                        let u = importURL
+                        Task {
+                            let n = await store.importSources(urlString: u)
+                            showImport = false
+                            importURL = ""
+                            alertMsg = n > 0 ? "已从链接导入 \(n) 个书源" : "链接抓取失败或不是书源 JSON"
+                        }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                }
+                Text("支持单个书源、书源数组、{\"bookSources\":[...]}，或一个返回上述 JSON 的链接")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

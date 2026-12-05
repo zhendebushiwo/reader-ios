@@ -1,6 +1,11 @@
 import Foundation
+import SwiftSoup
 
+/// 书源引擎：搜索 / 详情 / 目录 / 正文 / 校验 / 订阅
 enum Engine {
+
+    // MARK: - 基础
+
     static func baseURL(_ src: BookSource) -> String {
         var b = src.url
         if let r = b.range(of: "#") { b = String(b[..<r.lowerBound]) }
@@ -8,192 +13,265 @@ enum Engine {
         return b
     }
 
-    static func full(_ u: String, base: String) -> String {
-        let t = u.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty { return base }
-        if t.hasPrefix("//") { return "https:" + t }
-        if t.lowercased().hasPrefix("http") { return t }
-        if t.hasPrefix("/") { return base + t }
-        return base + "/" + t
-    }
-
-    static func buildSearchURL(_ src: BookSource, key: String, page: Int = 1) -> String? {
-        guard var tpl = src.searchUrl, !tpl.isEmpty else { return nil }
-        let enc = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? key
-        tpl = tpl.replacingOccurrences(of: "{{key}}", with: enc)
-        tpl = tpl.replacingOccurrences(of: "{{page}}", with: "\(page)")
-        tpl = tpl.replacingOccurrences(of: "searchKey", with: enc)
-        tpl = tpl.replacingOccurrences(of: "%s", with: enc)
-        return full(tpl, base: baseURL(src))
-    }
-
-    static func json(_ text: String) -> Any? {
-        guard let d = text.data(using: .utf8) else { return nil }
+    static func jsonOf(_ text: String) -> Any? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.hasPrefix("[") || t.hasPrefix("{") else { return nil }
+        guard let d = t.data(using: .utf8) else { return nil }
         return try? JSONSerialization.jsonObject(with: d)
     }
 
-    static func field(_ rule: String?, node: HTMLNode?, json j: Any?) -> String? {
-        guard let rule, !rule.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-        if rule.hasPrefix("$") {
-            guard let j = j else { return nil }
-            return JSONPath.string(rule, json: j)
+    /// 构造请求：支持 URL 里带 ,{"method":"POST","body":"..."} 的写法
+    static func request(template: String, ctx: RuleContext, src: BookSource) -> Net.Req {
+        var raw = Rule.render(template, ctx: ctx)
+        var method = Net.Method.GET
+        var body: String?
+
+        if let r = raw.firstRange(of: ",{") {
+            let head = String(raw[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let tail = String(raw[r.lowerBound...].dropFirst())
+            if let d = tail.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                if let m = obj["method"] as? String { method = m.uppercased() == "POST" ? .POST : .GET }
+                if let b = obj["body"] as? String { body = Rule.render(b, ctx: ctx) }
+                raw = head
+            }
         }
-        return RuleEval.string(rule, node: node)
+
+        let url = Rule.absolute(raw, base: baseURL(src))
+        var headers = Net.headers(src.header)
+        if headers["Referer"] == nil { headers["Referer"] = baseURL(src) }
+        return Net.Req(url: url, method: method, body: body, headers: headers, referer: baseURL(src))
     }
 
-    // MARK: 搜索
+    // MARK: - 搜索
 
     static func search(_ src: BookSource, key: String, completion: @escaping ([Book]) -> Void) {
-        guard let u = buildSearchURL(src, key: key) else { completion([]); return }
-        Net.fetch(u, headers: Net.headers(src.header)) { text in
-            guard let t = text else { completion([]); return }
-            let j = json(t)
-            let root = HTML.parse(t)
-            let r = src.ruleSearch
-            var books: [Book] = []
-
-            var items: [Any] = []
-            if let lr = r.bookList, lr.hasPrefix("$") {
-                items = (JSONPath.value(lr, json: j as Any) as? [Any]) ?? []
-            }
-
-            if !items.isEmpty {
-                for it in items {
-                    guard let name = field(r.name ?? "$.name", node: nil, json: it), !name.isEmpty else { continue }
-                    let burl = field(r.bookUrl ?? "$.url", node: nil, json: it) ?? src.url
-                    books.append(Book(name: name,
-                                      author: field(r.author, node: nil, json: it) ?? "",
-                                      intro: field(r.intro, node: nil, json: it),
-                                      coverUrl: field(r.coverUrl, node: nil, json: it),
-                                      bookUrl: full(burl, base: baseURL(src)),
-                                      sourceID: src.id,
-                                      sourceName: src.name,
-                                      lastChapter: field(r.lastChapter, node: nil, json: it)))
-                }
-            } else {
-                let nodes = RuleEval.nodes(r.bookList, from: [root])
-                for n in nodes {
-                    guard let name = field(r.name ?? "tag.a@text", node: n, json: nil), !name.isEmpty else { continue }
-                    let burl = field(r.bookUrl ?? "tag.a@href", node: n, json: nil) ?? src.url
-                    books.append(Book(name: name,
-                                      author: field(r.author, node: n, json: nil) ?? "",
-                                      intro: field(r.intro, node: n, json: nil),
-                                      coverUrl: field(r.coverUrl, node: n, json: nil).map { full($0, base: baseURL(src)) },
-                                      bookUrl: full(burl, base: baseURL(src)),
-                                      sourceID: src.id,
-                                      sourceName: src.name,
-                                      lastChapter: field(r.lastChapter, node: n, json: nil)))
-                }
-            }
-            completion(books)
+        Task {
+            var list: [Book] = []
+            do { list = try await searchAsync(src, key: key, page: 1) }
+            catch { list = [] }
+            await MainActor.run { completion(list) }
         }
     }
 
-    // MARK: 目录
+    static func searchAsync(_ src: BookSource, key: String, page: Int) async throws -> [Book] {
+        guard let tpl = src.searchUrl, !tpl.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw Net.Failure.network("该书源没有配置搜索地址")
+        }
+        var ctx = RuleContext(base: baseURL(src), searchKey: key, page: page, source: src)
+        let req = request(template: tpl, ctx: ctx, src: src)
+        let html = try await Net.fetch(req)
+        ctx.base = req.url
+        let r = src.ruleSearch
+        var books: [Book] = []
+
+        if let lr = r.bookList, lr.hasPrefix("$"), let root = jsonOf(html) {
+            let items = (JSONPath.value(lr, json: root) as? [Any]) ?? []
+            for item in items {
+                var itemCtx = ctx
+                itemCtx.json = item
+                if let b = makeBook(src, node: nil, ctx: itemCtx, rules: r) { books.append(b) }
+            }
+            return books
+        }
+
+        let doc = try SwiftSoup.parse(html)
+        ctx.doc = doc
+        var nodes = Rule.elements(r.bookList, from: doc)
+        if nodes.isEmpty {
+            // 兜底：整页作为一条结果
+            if let name = Rule.text(r.name ?? "tag.a@text", node: doc, ctx: ctx), !name.isEmpty {
+                nodes = [doc]
+            }
+        }
+        for n in nodes {
+            if let b = makeBook(src, node: n, ctx: ctx, rules: r) { books.append(b) }
+        }
+        return books
+    }
+
+    private static func makeBook(_ src: BookSource, node: Element?, ctx: RuleContext, rules r: RuleSearch) -> Book? {
+        let name = Rule.text(r.name ?? "tag.a@text", node: node, ctx: ctx)
+        guard let n = name, !n.isEmpty else { return nil }
+        let bookURL = Rule.text(r.bookUrl ?? "tag.a@href", node: node, ctx: ctx) ?? ""
+        let absolute = Rule.absolute(bookURL, base: ctx.base)
+        let cover = Rule.text(r.coverUrl, node: node, ctx: ctx).map { Rule.absolute($0, base: ctx.base) }
+        return Book(name: n,
+                    author: Rule.text(r.author, node: node, ctx: ctx) ?? "",
+                    intro: Rule.text(r.intro, node: node, ctx: ctx),
+                    coverUrl: cover,
+                    bookUrl: absolute,
+                    sourceID: src.id,
+                    sourceName: src.name,
+                    lastChapter: Rule.text(r.lastChapter, node: node, ctx: ctx))
+    }
+
+    // MARK: - 详情 + 目录
 
     static func chapters(_ src: BookSource, book: Book, completion: @escaping ([Chapter]) -> Void) {
-        let headers = Net.headers(src.header)
-        Net.fetch(book.bookUrl, headers: headers) { text in
-            guard let t = text else { completion([]); return }
-            let root = HTML.parse(t)
-            let base = baseURL(src)
-            var tocURL = book.bookUrl
-            if let rule = src.ruleBookInfo.tocUrl, !rule.isEmpty,
-               let v = RuleEval.string(rule, node: root), !v.isEmpty, v.count < 300 {
-                tocURL = full(v, base: base)
-            }
-
-            let handleTOC: (String) -> Void = { page in
-                let pageRoot = HTML.parse(page)
-                let pj = json(page)
-                var chapters: [Chapter] = []
-                if let lr = src.ruleToc.chapterList, lr.hasPrefix("$") {
-                    let arr = (JSONPath.value(lr, json: pj as Any) as? [Any]) ?? []
-                    for (i, it) in arr.enumerated() {
-                        guard let title = field(src.ruleToc.chapterName ?? "$.name", node: nil, json: it), !title.isEmpty else { continue }
-                        let cu = field(src.ruleToc.chapterUrl ?? "$.url", node: nil, json: it) ?? ""
-                        chapters.append(Chapter(title: title, url: full(cu, base: base), index: i))
-                    }
-                } else {
-                    let nodes = RuleEval.nodes(src.ruleToc.chapterList, from: [pageRoot])
-                    for (i, n) in nodes.enumerated() {
-                        let title = field(src.ruleToc.chapterName ?? "tag.a@text", node: n, json: nil) ?? "第 \(i + 1) 章"
-                        let cu = field(src.ruleToc.chapterUrl ?? "tag.a@href", node: n, json: nil) ?? ""
-                        chapters.append(Chapter(title: title, url: full(cu, base: base), index: i))
-                    }
-                }
-                completion(chapters)
-            }
-
-            if tocURL == book.bookUrl {
-                handleTOC(t)
-            } else {
-                Net.fetch(tocURL, headers: headers) { page in
-                    handleTOC(page ?? "")
-                }
-            }
+        Task {
+            var list: [Chapter] = []
+            do { list = try await chaptersAsync(src, book: book) }
+            catch { list = [] }
+            await MainActor.run { completion(list) }
         }
     }
 
-    // MARK: 正文
+    static func chaptersAsync(_ src: BookSource, book: Book) async throws -> [Chapter] {
+        var ctx = RuleContext(base: book.bookUrl, book: book, source: src)
+        let pageReq = Net.Req(url: book.bookUrl, headers: Net.headers(src.header), referer: baseURL(src))
+        let html = try await Net.fetch(pageReq)
+        let doc = try SwiftSoup.parse(html)
+        ctx.doc = doc
+
+        var tocURL = book.bookUrl
+        if let rule = src.ruleBookInfo.tocUrl, !rule.isEmpty {
+            if let v = Rule.text(rule, node: doc, ctx: ctx), !v.isEmpty {
+                tocURL = Rule.absolute(v, base: book.bookUrl)
+            }
+        }
+
+        var pageHTML = html
+        if tocURL != book.bookUrl {
+            pageHTML = try await Net.fetch(Net.Req(url: tocURL, headers: Net.headers(src.header), referer: book.bookUrl))
+        }
+        var chapters: [Chapter] = []
+        for round in 0..<2 {
+            let pageDoc = try SwiftSoup.parse(pageHTML)
+            var pctx = ctx
+            pctx.doc = pageDoc
+            pctx.base = tocURL
+            let r = src.ruleToc
+            var listRule = r.chapterList ?? ""
+            if listRule.isEmpty || Rule.elements(listRule, from: pageDoc).isEmpty {
+                listRule = "tag.li"
+            }
+            let nodes = Rule.elements(listRule, from: pageDoc)
+            var start = chapters.count
+            for n in nodes {
+                let title = Rule.text(r.chapterName ?? "tag.a@text", node: n, ctx: pctx)
+                    ?? Rule.text("@text", node: n, ctx: pctx)
+                    ?? "第 \(start + 1) 章"
+                let url = Rule.text(r.chapterUrl ?? "tag.a@href", node: n, ctx: pctx) ?? ""
+                guard !url.isEmpty else { continue }
+                chapters.append(Chapter(title: title, url: Rule.absolute(url, base: tocURL), index: start))
+                start += 1
+            }
+            guard round == 0, let nextRule = r.nextTocUrl, !nextRule.isEmpty,
+                  let next = Rule.text(nextRule, node: pageDoc, ctx: pctx), !next.isEmpty else { break }
+            let nextURL = Rule.absolute(next, base: tocURL)
+            guard nextURL != tocURL, let p = try? await Net.fetch(Net.Req(url: nextURL, headers: Net.headers(src.header), referer: tocURL)) else { break }
+            pageHTML = p
+            tocURL = nextURL
+        }
+        return chapters
+    }
+
+    // MARK: - 正文
 
     static func content(_ src: BookSource, chapter: Chapter, completion: @escaping (String) -> Void) {
-        Net.fetch(chapter.url, headers: Net.headers(src.header)) { text in
-            guard let t = text else { completion("正文加载失败，请检查网络或书源规则"); return }
-            let root = HTML.parse(t)
-            var body = RuleEval.string(src.ruleContent.content, node: root) ?? ""
-            if body.count < 20 {
-                let ps = root.allNodes().filter { $0.tag == "p" }.map { $0.allText.clean }.filter { $0.count > 8 }
-                body = ps.joined(separator: "\n\n")
-            }
-            if body.count < 20 { body = root.allText.clean }
-            completion(body)
+        Task {
+            var body = ""
+            do { body = try await contentAsync(src, chapter: chapter, book: nil) }
+            catch { body = "正文加载失败：\(error.localizedDescription)" }
+            await MainActor.run { completion(body) }
         }
     }
 
-    // MARK: 书源校验
+    static func contentAsync(_ src: BookSource, chapter: Chapter, book: Book?) async throws -> String {
+        var ctx = RuleContext(base: chapter.url, book: book, source: src)
+        var url = chapter.url
+        var pieces: [String] = []
+        for round in 0..<5 {
+            let html = try await Net.fetch(Net.Req(url: url, headers: Net.headers(src.header), referer: baseURL(src)))
+            let doc = try SwiftSoup.parse(html)
+            ctx.doc = doc
+            ctx.base = url
+            let r = src.ruleContent
+            var raw = Rule.text(r.content, node: doc, ctx: ctx) ?? ""
+            if raw.count < 20 {
+                let fallback = ["id.content@html", "#content@html", ".content@html", ".showtxt@html", "tag.article@html"]
+                for f in fallback where raw.count < 20 {
+                    raw = Rule.text(f, node: doc, ctx: ctx) ?? ""
+                }
+            }
+            if raw.count < 20 {
+                let ps = (try? doc.select("p").array()) ?? []
+                raw = ps.map { $0.text() }.filter { $0.count > 8 }.joined(separator: "\n\n")
+            }
+            let text = Rule.plain(raw)
+            if !text.isEmpty { pieces.append(text) }
+            guard let nextRule = r.nextContentUrl, !nextRule.isEmpty,
+                  let next = Rule.text(nextRule, node: doc, ctx: ctx), !next.isEmpty else { break }
+            let nextURL = Rule.absolute(next, base: url)
+            guard nextURL != url else { break }
+            url = nextURL
+        }
+        let body = Rule.purify(pieces.joined(separator: "\n"), rules: src.replaceRule)
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw Net.Failure.network("正文解析为空，书源规则可能不适用于当前页面")
+        }
+        return body
+    }
+
+    // MARK: - 校验
 
     static func validate(_ src: BookSource, completion: @escaping (Bool, String) -> Void) {
-        guard let u = buildSearchURL(src, key: "剑来") else {
-            completion(false, "缺少搜索 URL，无法校验")
-            return
-        }
-        Net.fetch(u, headers: Net.headers(src.header), timeout: 15) { text in
-            guard let t = text else { completion(false, "请求失败（网络或站点不可达）"); return }
-            var count = 0
-            if let lr = src.ruleSearch.bookList, lr.hasPrefix("$") {
-                count = (JSONPath.value(lr, json: json(t) as Any) as? [Any])?.count ?? 0
-            } else {
-                count = RuleEval.nodes(src.ruleSearch.bookList, from: [HTML.parse(t)]).count
-            }
-            if count > 0 {
-                completion(true, "通过 · 解析到 \(count) 条搜索结果")
-            } else {
-                completion(false, "未解析到结果，规则可能不兼容")
-            }
+        Task {
+            let result = await validateAsync(src)
+            await MainActor.run { completion(result.0, result.1) }
         }
     }
 
-    // MARK: 订阅源
+    static func validateAsync(_ src: BookSource) async -> (Bool, String) {
+        let started = Date()
+        do {
+            let books = try await searchAsync(src, key: "我的", page: 1)
+            guard let first = books.first else {
+                return (false, "搜索无结果（站点可能失效或需登录）")
+            }
+            var tocCount = 0, len = 0
+            do {
+                let chapters = try await chaptersAsync(src, book: first)
+                tocCount = chapters.count
+                if !chapters.isEmpty {
+                    let probe = chapters.count > 1 ? chapters[1] : chapters[0]
+                    len = try await contentAsync(src, chapter: probe, book: first).count
+                }
+            } catch { }
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            if tocCount > 0 && len > 0 {
+                return (true, "通过 · \(books.count)条 · \(tocCount)章 · \(len)字 · \(ms)ms")
+            }
+            return (false, "搜索\(books.count)条，但目录/正文失败（规则不兼容）")
+        } catch {
+            return (false, "失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - 订阅源（RSS/Atom）
 
     static func feed(_ url: String, completion: @escaping ([FeedItem]) -> Void) {
-        Net.fetch(url) { text in
-            guard let t = text else { completion([]); return }
-            let root = HTML.parse(t)
+        Task {
             var items: [FeedItem] = []
-            let nodes = root.allNodes().filter { $0.tag == "item" || $0.tag == "entry" }
-            for n in nodes {
-                let title = n.children.first(where: { $0.tag == "title" })?.allText.clean ?? ""
-                var link = n.children.first(where: { $0.tag == "link" })?.allText.clean ?? ""
-                if link.isEmpty {
-                    link = n.children.first(where: { $0.tag == "link" })?.attrs["href"] ?? ""
-                }
-                let summary = n.children.first(where: { $0.tag == "description" || $0.tag == "summary" || $0.tag == "content" })?.allText.clean ?? ""
-                if !title.isEmpty {
-                    items.append(FeedItem(title: title, link: link.isEmpty ? nil : link, summary: summary))
+            if let text = try? await Net.fetch(Net.Req(url: url)) {
+                if let doc = try? SwiftSoup.parse(text) {
+                    let nodes = ((try? doc.select("item").array()) ?? []) + ((try? doc.select("entry").array()) ?? [])
+                    for n in nodes {
+                        let title = (try? n.select("title").first()?.text()) ?? ""
+                        var link = (try? n.select("link").first()?.text()) ?? ""
+                        if link.isEmpty { link = (try? n.select("link").first()?.attr("href")) ?? "" }
+                        let summary = (try? n.select("description").first()?.text())
+                            ?? (try? n.select("summary").first()?.text())
+                            ?? (try? n.select("content").first()?.text())
+                            ?? ""
+                        if !title.isEmpty {
+                            items.append(FeedItem(title: title, link: link.isEmpty ? nil : link, summary: summary))
+                        }
+                    }
                 }
             }
-            completion(items)
+            await MainActor.run { completion(items) }
         }
     }
 }

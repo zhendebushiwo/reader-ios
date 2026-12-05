@@ -49,6 +49,16 @@ final class Store: ObservableObject {
     // MARK: 书源
 
     @discardableResult
+    @discardableResult
+    func importSources(urlString: String) async -> Int {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), trimmed.hasPrefix("http") else { return -1 }
+        guard let text = try? await Net.fetch(Net.Req(url: trimmed)) else { return -1 }
+        let n = await MainActor.run { self.importSources(json: text) }
+        if n > 0 { UserDefaults.standard.set(trimmed, forKey: "lastSourceImportURL") }
+        return n
+    }
+
     func importSources(json text: String) -> Int {
         guard let d = text.data(using: .utf8) else { return 0 }
         var parsed: [BookSource] = []
