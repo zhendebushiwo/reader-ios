@@ -49,7 +49,6 @@ final class Store: ObservableObject {
     // MARK: 书源
 
     @discardableResult
-    @discardableResult
     func importSources(urlString: String) async -> Int {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), trimmed.hasPrefix("http") else { return -1 }
