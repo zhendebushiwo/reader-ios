@@ -78,7 +78,9 @@ final class Store: ObservableObject {
         var added = 0
         var updated = 0
         var failed = 0
+        var extra: String?
         var message: String {
+            if let extra { return extra }
             if added == 0 && updated == 0 && failed == 0 { return "没有识别到书源，检查 JSON 结构" }
             var parts: [String] = []
             if updated > 0 { parts.append("更新 \(updated)") }
@@ -93,7 +95,7 @@ final class Store: ObservableObject {
         var report = ImportReport()
         var raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.hasPrefix("\u{FEFF}") { raw = String(raw.dropFirst()) }
-        guard !raw.isEmpty else { report.message = "内容为空"; return report }
+        guard !raw.isEmpty else { report.extra = "内容为空"; return report }
 
         var dicts: [[String: Any]] = []
         if let data = raw.data(using: .utf8),
@@ -109,7 +111,7 @@ final class Store: ObservableObject {
             }
         }
         guard !dicts.isEmpty else {
-            report.message = "不是可识别的书源 JSON（可能是网页链接，请用“链接”方式）"
+            report.extra = "不是可识别的书源 JSON（可能是网页链接，请用「链接」方式）"
             return report
         }
 
