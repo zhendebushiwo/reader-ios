@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 extension Color {
     init(hex: String) {
@@ -22,6 +23,7 @@ struct ReaderView: View {
     @State private var text: String = ""
     @State private var loading = true
     @State private var showSettings = false
+    @StateObject private var speaker = Speaker()
 
     init(book: Book, chapters: [Chapter], startIndex: Int) {
         self.book = book
@@ -71,6 +73,18 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if speaker.isSpeaking {
+                        speaker.stop()
+                    } else {
+                        speaker.speak("\(chapter.title)。" + text)
+                    }
+                } label: {
+                    Image(systemName: speaker.isSpeaking ? "stop.circle.fill" : "play.circle")
+                        .foregroundColor(Color(hex: theme.secondary))
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { showSettings = true } label: {
                     Image(systemName: "textformat.size")
                         .foregroundColor(Color(hex: theme.secondary))
@@ -91,7 +105,11 @@ struct ReaderView: View {
                 .presentationBackground(.ultraThinMaterial)
         }
         .onAppear { load() }
-        .onChange(of: index) { _, _ in load() }
+        .onDisappear { speaker.stop() }
+        .onChange(of: index) { _, _ in
+            speaker.stop()
+            load()
+        }
     }
 
     private var bottomBar: some View {
@@ -180,6 +198,11 @@ struct ReaderSettingsPanel: View {
             ), range: 4...28, suffix: "px")
 
             HStack(spacing: 8) {
+                presetChip("微信阅读", "wechat")
+                presetChip("番茄阅读", "tomato")
+            }
+
+            HStack(spacing: 8) {
                 themeChip("原始白", "white")
                 themeChip("微信", "wechat")
                 themeChip("番茄", "tomato")
@@ -209,6 +232,39 @@ struct ReaderSettingsPanel: View {
             Slider(value: value, in: range)
                 .tint(Color(white: 0.25))
         }
+    }
+
+    private func presetChip(_ title: String, _ key: String) -> some View {
+        Button {
+            switch key {
+            case "wechat":
+                store.settings.theme = "wechat"
+                store.settings.fontStyle = "system"
+                store.settings.fontSize = 18
+                store.settings.lineSpacing = 9
+                store.settings.paragraphSpacing = 10
+                store.settings.padding = 22
+            default:
+                store.settings.theme = "tomato"
+                store.settings.fontStyle = "hei"
+                store.settings.fontSize = 19
+                store.settings.lineSpacing = 12
+                store.settings.paragraphSpacing = 14
+                store.settings.padding = 20
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(Color(white: 0.2))
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(white: 0.96))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color(white: 0.86), lineWidth: 0.8))
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private func themeChip(_ title: String, _ key: String) -> some View {
@@ -246,4 +302,44 @@ struct ReaderSettingsPanel: View {
         }
         .buttonStyle(.plain)
     }
+}
+
+
+// MARK: - 听书
+
+final class Speaker: ObservableObject {
+    private let synth = AVSpeechSynthesizer()
+    @Published var isSpeaking = false
+    private var delegateBox: DelegateBox?
+
+    func speak(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count > 2 else { return }
+        stop()
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
+        let box = DelegateBox()
+        box.onFinish = { [weak self] in
+            DispatchQueue.main.async { self?.isSpeaking = false }
+        }
+        synth.delegate = box
+        delegateBox = box
+        let u = AVSpeechUtterance(string: String(clean.prefix(3000)))
+        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        u.rate = 0.48
+        isSpeaking = true
+        synth.speak(u)
+    }
+
+    func stop() {
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        isSpeaking = false
+    }
+}
+
+final class DelegateBox: NSObject, AVSpeechSynthesizerDelegate {
+    var onFinish: (() -> Void)?
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { onFinish?() }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { onFinish?() }
 }

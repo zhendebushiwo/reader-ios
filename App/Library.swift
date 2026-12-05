@@ -224,6 +224,7 @@ struct BookDetailView: View {
     let book: Book
     @State private var chapters: [Chapter] = []
     @State private var loading = true
+    @State private var showSwitch = false
 
     private var source: BookSource? {
         store.sources.first { $0.id == book.sourceID }
@@ -259,6 +260,15 @@ struct BookDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("换源") { showSwitch = true }
+                    .font(.system(size: 13, weight: .medium))
+            }
+        }
+        .sheet(isPresented: $showSwitch) {
+            SwitchSourceSheet(book: book).environmentObject(store)
+        }
         .onAppear(perform: loadTOC)
     }
 
