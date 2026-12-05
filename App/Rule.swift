@@ -23,7 +23,8 @@ enum Rule {
 
     static func text(_ rule: String?, node: Element?, ctx: RuleContext) -> String? {
         guard let raw = rule?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        for alt in raw.components(separatedBy: "||") {
+        let normalized = raw.replacingOccurrences(of: "&&", with: "||")
+        for alt in normalized.components(separatedBy: "||") {
             let a = alt.trimmingCharacters(in: .whitespaces)
             if a.isEmpty { continue }
             if let v = textOne(a, node: node, ctx: ctx), !v.isEmpty { return v }
@@ -143,6 +144,11 @@ enum Rule {
     }
 
     static func select(_ path: String, in root: Element) -> [Element] {
+        if path.hasPrefix("text.") {
+            let target = String(path.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            guard !target.isEmpty, let all = try? root.getAllElements().array() else { return [] }
+            return all.filter { (try? $0.text())?.trimmingCharacters(in: .whitespaces) == target }
+        }
         let (sel, range) = normalize(path)
         guard !sel.isEmpty else { return [] }
         let all: [Element]

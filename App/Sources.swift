@@ -7,6 +7,8 @@ struct SourcesView: View {
     @State private var showImport = false
     @State private var pasteText = ""
     @State private var importURL = ""
+    @State private var importMode: ImportMode = .text
+    @State private var importMsg: String?
     @State private var showFile = false
     @State private var results: [UUID: String] = [:]
     @State private var alertMsg: String?
@@ -36,7 +38,7 @@ struct SourcesView: View {
                         results = [:]
                         store.validateAll()
                     } label: { Label("全部校验", systemImage: "checkmark.seal") }
-                    Button { showImport = true } label: { Label("粘贴 JSON / 链接导入", systemImage: "doc.on.clipboard") }
+                    Button { showImport = true; importMsg = nil } label: { Label("导入书源（文本/链接/文件）", systemImage: "square.and.arrow.down") }
                     Button { showFile = true } label: { Label("从文件导入", systemImage: "folder") }
                 } label: {
                     Image(systemName: "plus")
@@ -48,9 +50,11 @@ struct SourcesView: View {
             switch result {
             case .success(let url):
                 _ = url.startAccessingSecurityScopedResource()
-                if let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) {
-                    let n = store.importSources(json: text)
-                    alertMsg = n > 0 ? "已导入 \(n) 个书源" : "不是有效的书源 JSON"
+                if let data = try? Data(contentsOf: url),
+                   let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .nonLossyASCII) {
+                    let r = store.importReport(json: text)
+                    importMsg = r.message
+                    alertMsg = r.message
                 } else {
                     alertMsg = "文件读取失败"
                 }
@@ -135,56 +139,110 @@ struct SourcesView: View {
 
     private var importSheet: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                TextEditor(text: $pasteText)
-                    .font(.system(size: 12, design: .monospaced))
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.9), lineWidth: 1))
-                    .frame(minHeight: 320)
-                HStack(spacing: 8) {
-                    TextField("或粘贴书源订阅链接 https://…", text: $importURL)
+            VStack(spacing: 14) {
+                Picker("来源", selection: $importMode) {
+                    ForEach(ImportMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if importMode == .text {
+                    TextEditor(text: $pasteText)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(maxHeight: 300)
+                        .padding(6)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.9), lineWidth: 1))
+                    Text("粘贴书源 JSON：单个 {...}、合集 [...]、{\"bookSources\":[...]} 都支持")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if importMode == .link {
+                    TextField("https://… 书源合集 / 订阅地址", text: $importURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .font(.system(size: 12))
-                        .padding(9)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(white: 0.9), lineWidth: 1))
-                    Button("抓取") {
-                        let u = importURL
-                        Task {
-                            let n = await store.importSources(urlString: u)
-                            showImport = false
-                            importURL = ""
-                            alertMsg = n > 0 ? "已从链接导入 \(n) 个书源" : "链接抓取失败或不是书源 JSON"
-                        }
+                        .font(.system(size: 13))
+                        .padding(11)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.9), lineWidth: 1))
+                    Text("粘贴合集地址后点右上角「抓取」，会自动下载并解析")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Button {
+                        showFile = true
+                    } label: {
+                        Label("选择文件（.json / .txt）", systemImage: "folder")
+                            .font(.system(size: 14, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.9), lineWidth: 1))
                     }
-                    .font(.system(size: 12, weight: .semibold))
+                    Text("从「文件」App 里选书源文件，几 MB 的大合集走这里最稳")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text("支持单个书源、书源数组、{\"bookSources\":[...]}，或一个返回上述 JSON 的链接")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let msg = importMsg {
+                    Text(msg)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(white: 0.35))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Spacer(minLength: 0)
             }
             .padding(16)
             .navigationTitle("导入书源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { showImport = false; pasteText = "" }
+                    Button("取消") { showImport = false; pasteText = ""; importURL = ""; importMsg = nil }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("导入") {
-                        let n = store.importSources(json: pasteText)
-                        showImport = false
-                        pasteText = ""
-                        alertMsg = n > 0 ? "已导入 \(n) 个书源" : "解析失败，请检查 JSON"
+                    Button(importMode == .link ? "抓取" : importMode == .file ? "选择文件" : "导入") {
+                        runImport()
                     }
                     .fontWeight(.semibold)
                 }
             }
         }
     }
+
+    private func runImport() {
+        switch importMode {
+        case .text:
+            let r = store.importReport(json: pasteText)
+            importMsg = r.message
+            if r.added + r.updated > 0 { pasteText = "" }
+        case .link:
+            let url = importURL
+            importMsg = "正在抓取…"
+            Task {
+                let n = await store.importSources(urlString: url)
+                if n > 0 {
+                    importMsg = "已从链接导入 \(n) 个书源"
+                    importURL = ""
+                } else if n == 0 {
+                    importMsg = "链接可访问，但里面没有识别到书源"
+                } else {
+                    importMsg = "链接抓取失败，检查地址或换个网络"
+                }
+            }
+        case .file:
+            showFile = true
+        }
+    }
+}
+
+enum ImportMode: String, CaseIterable, Identifiable {
+    case text = "文本"
+    case link = "链接"
+    case file = "文件"
+    var id: String { rawValue }
 }
 
 struct AlertItem: Identifiable {

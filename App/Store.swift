@@ -68,9 +68,90 @@ final class Store: ObservableObject {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), trimmed.hasPrefix("http") else { return -1 }
         guard let text = try? await Net.fetch(Net.Req(url: trimmed)) else { return -1 }
-        let n = await MainActor.run { self.importSources(json: text) }
+        let report = await MainActor.run { self.importReport(json: text) }
+        let n = report.added + report.updated
         if n > 0 { UserDefaults.standard.set(trimmed, forKey: "lastSourceImportURL") }
         return n
+    }
+
+    struct ImportReport {
+        var added = 0
+        var updated = 0
+        var failed = 0
+        var message: String {
+            if added == 0 && updated == 0 && failed == 0 { return "没有识别到书源，检查 JSON 结构" }
+            var parts: [String] = []
+            if updated > 0 { parts.append("更新 \(updated)") }
+            if added > 0 { parts.append("新增 \(added)") }
+            if failed > 0 { parts.append("失败 \(failed)") }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    /// 宽容解析：单个对象 / 数组 / {"bookSources":[...]} / 其他键包一层 / 逐行 JSON
+    func importReport(json text: String) -> ImportReport {
+        var report = ImportReport()
+        var raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("\u{FEFF}") { raw = String(raw.dropFirst()) }
+        guard !raw.isEmpty else { report.message = "内容为空"; return report }
+
+        var dicts: [[String: Any]] = []
+        if let data = raw.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) {
+            dicts = Self.sourceDicts(from: obj)
+        }
+        if dicts.isEmpty {
+            for line in raw.components(separatedBy: "\n") {
+                let l = line.trimmingCharacters(in: .whitespaces)
+                guard l.hasPrefix("{"), let d = l.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+                dicts.append(obj)
+            }
+        }
+        guard !dicts.isEmpty else {
+            report.message = "不是可识别的书源 JSON（可能是网页链接，请用“链接”方式）"
+            return report
+        }
+
+        for d in dicts {
+            guard let data = try? JSONSerialization.data(withJSONObject: d),
+                  var src = try? JSONDecoder().decode(BookSource.self, from: data),
+                  !src.url.isEmpty else {
+                report.failed += 1
+                continue
+            }
+            if let i = sources.firstIndex(where: { $0.url == src.url }) {
+                src.id = sources[i].id
+                sources[i] = src
+                report.updated += 1
+            } else {
+                src.id = UUID()
+                sources.append(src)
+                report.added += 1
+            }
+        }
+        save(sources, "sources")
+        return report
+    }
+
+    private static func sourceDicts(from obj: Any) -> [[String: Any]] {
+        if let arr = obj as? [[String: Any]] { return arr }
+        if let d = obj as? [String: Any] {
+            if d["bookSourceUrl"] != nil || d["bookSourceName"] != nil { return [d] }
+            for key in ["bookSources", "sources", "data", "list", "items", "result"] {
+                if let arr = d[key] as? [[String: Any]] { return arr }
+                if let inner = d[key], !(inner is NSNull) {
+                    let nested = sourceDicts(from: inner)
+                    if !nested.isEmpty { return nested }
+                }
+            }
+            let mapped = d.values.compactMap { $0 as? [String: Any] }.filter { $0["bookSourceUrl"] != nil }
+            if !mapped.isEmpty { return mapped }
+        }
+        if let arr = obj as? [Any] {
+            return arr.compactMap { sourceDicts(from: $0).first }
+        }
+        return []
     }
 
     func importSources(json text: String) -> Int {

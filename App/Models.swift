@@ -40,6 +40,7 @@ struct RuleToc: Codable, Hashable {
 struct RuleContent: Codable, Hashable {
     var content: String?
     var nextContentUrl: String?
+    var replaceRegex: String?
 }
 
 struct BookSource: Codable, Identifiable, Hashable {

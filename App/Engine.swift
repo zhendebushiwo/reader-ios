@@ -190,7 +190,9 @@ enum Engine {
             let r = src.ruleContent
             var raw = Rule.text(r.content, node: doc, ctx: ctx) ?? ""
             if raw.count < 20 {
-                let fallback = ["id.content@html", "#content@html", ".content@html", ".showtxt@html", "tag.article@html"]
+                let fallback = ["id.content@html", "#content@html", ".content@html", ".showtxt@html",
+                                "tag.article@html", "#chaptercontent@html", ".read-content@html",
+                                ".font_max@html", "#booktxt@html", "#nr1@html", ".txt@html", "tag.body@html"]
                 for f in fallback where raw.count < 20 {
                     raw = Rule.text(f, node: doc, ctx: ctx) ?? ""
                 }
@@ -198,6 +200,12 @@ enum Engine {
             if raw.count < 20 {
                 let ps = (try? doc.select("p").array()) ?? []
                 raw = ps.map { (try? $0.text()) ?? "" }.filter { $0.count > 8 }.joined(separator: "\n\n")
+            }
+            if raw.count < 20, let dense = denseBlock(doc), let html = try? dense.html() {
+                raw = html
+            }
+            if raw.count < 20 {
+                throw Net.Failure.network("正文解析为空（规则：\(r.content ?? "空") · 页面 \(html.count / 1024)KB · 可能是该源规则已失效）")
             }
             let text = Rule.plain(raw)
             if !text.isEmpty { pieces.append(text) }
@@ -207,11 +215,27 @@ enum Engine {
             guard nextURL != url else { break }
             url = nextURL
         }
-        let body = Rule.purify(pieces.joined(separator: "\n"), rules: src.replaceRule)
+        var body = Rule.purify(pieces.joined(separator: "\n"), rules: src.replaceRule)
+        body = Rule.purify(body, rules: src.ruleContent.replaceRegex)
         if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw Net.Failure.network("正文解析为空，书源规则可能不适用于当前页面")
         }
         return body
+    }
+
+    /// 兜底：挑页面里“文字最多、链接最少”的块
+    static func denseBlock(_ doc: Document) -> Element? {
+        let cands = (try? doc.select("div, article, section").array()) ?? []
+        var best: Element?
+        var bestScore = 0.0
+        for e in cands {
+            let len = ((try? e.text()) ?? "").count
+            if len < 200 { continue }
+            let linkLen = ((try? e.select("a").array()) ?? []).reduce(0) { $0 + ((try? $1.text()) ?? "").count }
+            let score = Double(len) - Double(linkLen) * 2.5
+            if score > bestScore { bestScore = score; best = e }
+        }
+        return best
     }
 
     // MARK: - 校验
