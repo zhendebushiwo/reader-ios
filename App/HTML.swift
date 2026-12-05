@@ -197,18 +197,18 @@ enum RuleEval {
         return out?.isEmpty == true ? nil : out
     }
 
-    static func nodes(_ rule: String?, from nodes: [HTMLNode]) -> [HTMLNode] {
+    static func nodes(_ rule: String?, from input: [HTMLNode]) -> [HTMLNode] {
         guard var r = rule?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return [] }
         if r.contains("||") {
             var out: [HTMLNode] = []
             for alt in r.components(separatedBy: "||") {
-                out.append(contentsOf: nodes(alt, from: nodes))
+                out.append(contentsOf: nodes(alt, from: input))
             }
             return out
         }
         if r.hasPrefix("@css:") { r = String(r.dropFirst(5)) }
         let steps = r.split(separator: "@").map(String.init)
-        var cur = nodes
+        var cur = input
         for st in steps {
             let step = st.trimmingCharacters(in: .whitespaces)
             let low = step.lowercased()
