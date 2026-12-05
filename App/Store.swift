@@ -197,7 +197,7 @@ final class Store: ObservableObject {
         return (out, failed, nil)
     }
 
-    nonisolated private static func sourceDicts(from obj: Any) -> [[String: Any]] {    private static func sourceDicts(from obj: Any) -> [[String: Any]] {
+    nonisolated private static func sourceDicts(from obj: Any) -> [[String: Any]] {
         if let arr = obj as? [[String: Any]] { return arr }
         if let d = obj as? [String: Any] {
             if d["bookSourceUrl"] != nil || d["bookSourceName"] != nil { return [d] }
